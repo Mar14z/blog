@@ -35,6 +35,9 @@ const normalizeSlug = (slug, title) => cleanSlug(slug) || cleanSlug(title) || `p
 // 后台允许更新的字段白名单
 const UPDATABLE_FIELDS = ['title', 'slug', 'excerpt', 'content', 'category', 'tags', 'series', 'seriesOrder', 'coverImage', 'readTime', 'published', 'featured'];
 
+// 列表接口允许排序的字段白名单
+const ALLOWED_SORT_FIELDS = new Set(['createdAt', 'publishedAt', 'viewCount', 'seriesOrder']);
+
 router.get('/',
   [
     query('page').optional().isInt({ min: 1 }).toInt(),
@@ -53,7 +56,8 @@ router.get('/',
       const limit = req.query.limit || 10;
       const skip = (page - 1) * limit;
 
-      const sortField = req.query.sort || 'createdAt';
+      const requestedSort = req.query.sort || 'createdAt';
+      const sortField = ALLOWED_SORT_FIELDS.has(requestedSort) ? requestedSort : 'createdAt';
       const sortOrder = req.query.order === 'asc' ? 1 : -1;
       const sortObj = { [sortField]: sortOrder };
 
@@ -222,9 +226,30 @@ router.get('/:slug', async (req, res, next) => {
   }
 });
 
-router.get('/:slug/related', async (req, res) => {
+// SSR 文章页轻量上报阅读量，避免浏览器端重复拉取整篇正文
+router.post('/:slug/view', async (req, res, next) => {
+  try {
+    const article = await Article.findOneAndUpdate(
+      { slug: req.params.slug, published: true },
+      { $inc: { viewCount: 1 } },
+      { new: true, select: 'viewCount' }
+    ).lean();
+
+    if (!article) {
+      return res.status(404).json({ code: 404, message: '文章不存在' });
+    }
+
+    res.json({ code: 200, data: { viewCount: article.viewCount } });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/:slug/related', async (req, res, next) => {
     try {
-        const article = await Article.findOne({ slug: req.params.slug });
+        const article = await Article.findOne({ slug: req.params.slug, published: true })
+            .select('_id category tags')
+            .lean();
         if (!article) {
             return res.status(404).json({ code: 404, message: '文章未找到' });
         }

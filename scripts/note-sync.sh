@@ -13,6 +13,13 @@ NOTE_DIR=/opt/note
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG"; }
 
+LOCK_FILE=/tmp/blog-note-sync.lock
+exec 9>"$LOCK_FILE"
+if ! flock -w 120 9; then
+  log "❌ 获取同步锁超时，跳过本次同步"
+  exit 1
+fi
+
 log "开始同步笔记"
 
 # 1. 拉取笔记仓库（公开仓库，HTTPS；sparse-checkout 保证只落地 01 - Blog）

@@ -7,6 +7,13 @@ set -e
 LOG=/opt/blog/logs/deploy.log
 mkdir -p /opt/blog/logs
 
+LOCK_FILE=/tmp/blog-deploy.lock
+exec 9>"$LOCK_FILE"
+if ! flock -w 120 9; then
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] ❌ 获取部署锁超时，跳过本次部署" >> "$LOG"
+  exit 1
+fi
+
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] 开始部署" >> "$LOG"
 
 cd /opt/blog

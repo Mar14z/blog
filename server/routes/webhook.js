@@ -13,7 +13,10 @@ const NOTE_SYNC_SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'note-sync.
 // 校验 GitHub 签名（X-Hub-Signature-256）
 function verifySignature(req, secret) {
   if (!secret) {
-    // 未配置 secret 则跳过校验（仅开发环境用）
+    if (process.env.NODE_ENV === 'production') {
+      return { ok: false, reason: 'secret-not-configured' };
+    }
+    // 未配置 secret 仅开发环境跳过校验
     return { ok: true, reason: 'no-secret-configured' };
   }
   const signature = req.headers['x-hub-signature-256'];
@@ -51,8 +54,13 @@ function triggerScript(scriptPath, eventType) {
 
 // 博客仓库 push -> 部署博客
 router.post('/github', async (req, res) => {
-  const event = req.headers['x-github-event'];
+  const verify = verifySignature(req, WEBHOOK_SECRET);
+  if (!verify.ok) {
+    console.warn('[webhook] blog signature verification failed:', verify.reason);
+    return res.status(401).json({ code: 401, message: '签名校验失败' });
+  }
 
+  const event = req.headers['x-github-event'];
   if (event !== 'push') {
     return res.status(200).json({ code: 200, message: `ignored event: ${event}` });
   }
@@ -60,12 +68,6 @@ router.post('/github', async (req, res) => {
   const ref = req.body && req.body.ref;
   if (ref !== 'refs/heads/master') {
     return res.status(200).json({ code: 200, message: `ignored ref: ${ref}` });
-  }
-
-  const verify = verifySignature(req, WEBHOOK_SECRET);
-  if (!verify.ok) {
-    console.warn('[webhook] blog signature verification failed:', verify.reason);
-    return res.status(401).json({ code: 401, message: '签名校验失败' });
   }
 
   const headCommit = (req.body && req.body.head_commit && req.body.head_commit.id) || 'unknown';
@@ -88,8 +90,13 @@ router.post('/github', async (req, res) => {
 
 // 笔记仓库 push -> 拉取笔记并导入文章
 router.post('/note', async (req, res) => {
-  const event = req.headers['x-github-event'];
+  const verify = verifySignature(req, NOTE_WEBHOOK_SECRET);
+  if (!verify.ok) {
+    console.warn('[webhook] note signature verification failed:', verify.reason);
+    return res.status(401).json({ code: 401, message: '签名校验失败' });
+  }
 
+  const event = req.headers['x-github-event'];
   if (event !== 'push') {
     return res.status(200).json({ code: 200, message: `ignored event: ${event}` });
   }
@@ -98,12 +105,6 @@ router.post('/note', async (req, res) => {
   const ref = req.body && req.body.ref;
   if (ref !== 'refs/heads/main') {
     return res.status(200).json({ code: 200, message: `ignored ref: ${ref}` });
-  }
-
-  const verify = verifySignature(req, NOTE_WEBHOOK_SECRET);
-  if (!verify.ok) {
-    console.warn('[webhook] note signature verification failed:', verify.reason);
-    return res.status(401).json({ code: 401, message: '签名校验失败' });
   }
 
   const headCommit = (req.body && req.body.head_commit && req.body.head_commit.id) || 'unknown';

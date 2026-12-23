@@ -94,12 +94,15 @@ router.delete('/:id',
       if (!item) {
         return res.status(404).json({ code: 404, message: '记录不存在' });
       }
-      // 仅清理 /uploads/ 下的本地文件
+      // 仅清理 /uploads/ 下的本地文件，校验单段文件名防止路径穿越
       if (item.src && item.src.startsWith('/uploads/')) {
-        const filename = item.src.replace('/uploads/', '');
-        const filePath = path.join(uploadDir, filename);
-        if (fs.existsSync(filePath)) {
-          try { fs.unlinkSync(filePath); } catch (_) {}
+        const rawName = item.src.slice('/uploads/'.length);
+        const filename = path.basename(rawName);
+        if (filename && filename === rawName && filename !== '.' && filename !== '..') {
+          const filePath = path.join(uploadDir, filename);
+          if (fs.existsSync(filePath)) {
+            try { fs.unlinkSync(filePath); } catch (_) {}
+          }
         }
       }
       res.json({ code: 200, message: '已删除' });

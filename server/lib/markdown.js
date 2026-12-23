@@ -27,11 +27,27 @@ function cleanExportedContent(content) {
     .trim();
 }
 
+// 仅允许安全链接协议，拦截 javascript: / data: 等注入
+function sanitizeUrl(rawUrl, { allowMailto = true } = {}) {
+  const url = String(rawUrl || '').trim();
+  if (!url) return '';
+  if (/^(\/(?!\/)|\.\/|\.\.\/|#|\?)/.test(url)) return url;
+  if (/^https?:\/\//i.test(url)) return url;
+  if (allowMailto && /^mailto:/i.test(url)) return url;
+  return '';
+}
+
 // 行内 Markdown：先转义 HTML，再套用行内样式
 function inline(text) {
   return escapeHtml(text)
-    .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, '<img src="$2" alt="$1" loading="lazy">')
-    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, url) => {
+      const safe = sanitizeUrl(url, { allowMailto: false });
+      return safe ? `<img src="${safe}" alt="${alt}" loading="lazy">` : alt;
+    })
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
+      const safe = sanitizeUrl(url, { allowMailto: true }) || '#';
+      return `<a href="${safe}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+    })
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\n/g, '<br>');
@@ -108,4 +124,4 @@ function renderMarkdown(rawContent) {
     .join('');
 }
 
-module.exports = { escapeHtml, cleanExportedContent, renderMarkdown };
+module.exports = { escapeHtml, sanitizeUrl, cleanExportedContent, renderMarkdown };

@@ -30,7 +30,23 @@ app.use(helmet({
   crossOriginEmbedderPolicy: false
 }));
 
-app.use(cors());
+const DEFAULT_CORS_ORIGINS = ['https://mar14z.xyz', 'http://mar14z.xyz'];
+const envCorsOrigins = (process.env.CORS_ORIGINS || '')
+  .split(',')
+  .map(s => s.trim())
+  .filter(Boolean);
+const allowedOrigins = new Set([...DEFAULT_CORS_ORIGINS, ...envCorsOrigins]);
+const isLocalOrigin = (origin) => /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin) return callback(null, true);
+    if (allowedOrigins.has(origin) || (process.env.NODE_ENV !== 'production' && isLocalOrigin(origin))) {
+      return callback(null, true);
+    }
+    return callback(null, false);
+  }
+}));
 app.use(compression());
 // 给 webhook 用的原始字节，用于 HMAC 校验
 const captureRawBody = (req, res, buf) => { req.rawBody = buf; };
@@ -102,7 +118,9 @@ app.get('/links', (req, res) => {
 
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 100,
+  max: 300,
+  // webhook 已有独立 HMAC 签名校验，不计入通用 API 限流
+  skip: (req) => req.path.startsWith('/webhook'),
   message: { code: 429, message: '请求过于频繁，请稍后再试' }
 });
 app.use('/api/', limiter);

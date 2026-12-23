@@ -5,15 +5,16 @@ class ArticleDetail {
         this.init();
     }
 
-    async init() {
-        if (!this.slug) {
-            this.showError('文章不存在');
-            return;
-        }
-
-        await this.loadArticle();
+    init() {
+        // 正文、连载目录、上下篇和 SEO Meta 已由服务端 SSR 渲染完成，
+        // 前端仅负责交互增强：目录、进度条、阅读量上报与相关文章。
+        this.initToC();
         this.initReadingProgress();
         this.initCursor();
+
+        if (!this.slug) return;
+        this.recordView();
+        this.loadRelatedArticles();
     }
 
     initToC() {
@@ -27,6 +28,7 @@ class ArticleDetail {
             return;
         }
 
+        tocList.innerHTML = '';
         headings.forEach((heading, index) => {
             const id = `heading-${index}`;
             heading.id = id;
@@ -56,11 +58,9 @@ class ArticleDetail {
             entries.forEach(entry => {
                 const id = entry.target.id;
                 const link = document.querySelector(`.toc-link[href="#${id}"]`);
-                if (link) {
-                    if (entry.isIntersecting) {
-                        document.querySelectorAll('.toc-link.active').forEach(l => l.classList.remove('active'));
-                        link.classList.add('active');
-                    }
+                if (link && entry.isIntersecting) {
+                    document.querySelectorAll('.toc-link.active').forEach(l => l.classList.remove('active'));
+                    link.classList.add('active');
                 }
             });
         }, { rootMargin: '-80px 0px -70% 0px' });
@@ -85,202 +85,22 @@ class ArticleDetail {
 
     getArticleSlug() {
         const params = new URLSearchParams(window.location.search);
-        return params.get('slug') || window.location.pathname.split('/').pop().replace('.html', '');
+        return params.get('slug') || '';
     }
 
-    async loadArticle() {
+    async recordView() {
         try {
-            const response = await fetch(`${API_BASE}/articles/${this.slug}?t=${Date.now()}`);
+            const response = await fetch(`${API_BASE}/articles/${encodeURIComponent(this.slug)}/view`, {
+                method: 'POST'
+            });
             const data = await response.json();
-
-            if (data.code === 200) {
-                this.article = data.data.article;
-                this.renderArticle(this.article);
-                this.renderNavigation(data.data.prevArticle, data.data.nextArticle);
-                document.title = `${this.article.title} - 静墨`;
-
-                // canonical / og:url 在模板里是固定的 /article，
-                // 不按 slug 改写会让所有文章在搜索引擎里变成同一个 URL
-                const canonicalUrl = `https://mar14z.xyz/article?slug=${encodeURIComponent(this.article.slug)}`;
-                document.querySelector('link[rel="canonical"]')?.setAttribute('href', canonicalUrl);
-                document.querySelector('meta[property="og:url"]')?.setAttribute('content', canonicalUrl);
-
-                const jsonld = document.getElementById('article-jsonld');
-                if (jsonld && this.article) {
-                    const ldData = JSON.parse(jsonld.textContent);
-                    ldData.headline = this.article.title;
-                    ldData.description = this.article.excerpt || '';
-                    ldData.datePublished = this.article.publishedAt || this.article.createdAt;
-                    ldData.dateModified = this.article.updatedAt || this.article.createdAt;
-                    ldData.url = canonicalUrl;
-                    jsonld.textContent = JSON.stringify(ldData);
-                }
-
-                document.querySelector('meta[property="og:title"]')?.setAttribute('content', this.article.title);
-                document.querySelector('meta[property="og:description"]')?.setAttribute('content', this.article.excerpt || '');
-                document.querySelector('meta[name="twitter:title"]')?.setAttribute('content', this.article.title);
-
-                this.loadRelatedArticles();
-            } else {
-                this.showError('文章不存在或已被删除');
+            if (data.code === 200 && data.data && typeof data.data.viewCount === 'number') {
+                const viewsEl = document.getElementById('articleViews');
+                if (viewsEl) viewsEl.textContent = `${data.data.viewCount} 次`;
             }
         } catch (error) {
-            console.error('加载文章失败:', error);
-            this.showError('加载失败，请稍后重试');
+            console.error('上报阅读量失败:', error);
         }
-    }
-
-    renderArticle(article) {
-        document.getElementById('articleCategory').textContent = article.category;
-        document.getElementById('articleTitle').textContent = article.title;
-        document.getElementById('articleDate').textContent = formatDateFull(article.publishedAt || article.createdAt);
-        document.getElementById('articleReadTime').textContent = `${article.readTime || 5} 分钟`;
-        document.getElementById('articleViews').textContent = `${article.viewCount || 0} 次`;
-
-        const cleanContent = this.cleanExportedContent(article.content);
-        document.getElementById('articleContent').innerHTML = this.formatContent(cleanContent);
-
-        if (article.coverImage) {
-            document.getElementById('articleCover').innerHTML = `<img src="${escapeHtml(article.coverImage)}" alt="${escapeHtml(article.title)}">`;
-        } else {
-            document.getElementById('articleCover').style.display = 'none';
-        }
-
-        const tagsContainer = document.getElementById('articleTags');
-        if (article.tags && article.tags.length > 0) {
-            tagsContainer.innerHTML = article.tags.map(tag =>
-                `<a href="/articles?tag=${encodeURIComponent(tag)}" class="article-tag">#${escapeHtml(tag)}</a>`
-            ).join('');
-        } else {
-            tagsContainer.style.display = 'none';
-        }
-
-        this.initToC();
-    }
-
-    cleanExportedContent(content) {
-        return content
-            .replace(/^## 基本信息\n\n[\s\S]*?---\n\n/, '')
-            .replace(/^## 文章内容\n\n/, '')
-            .replace(/^## 相关链接\n\n[\s\S]*$/, '')
-            .replace(/\*\*分类\*\*:.*?\n/, '')
-            .replace(/\*\*标签\*\*:.*?\n/, '')
-            .replace(/\*\*阅读时间\*\*:.*?\n/, '')
-            .replace(/\*\*阅读量\*\*:.*?\n/, '')
-            .replace(/\*\*发布日期\*\*:.*?\n/, '')
-            .replace(/^- #.*$/gm, '')
-            .replace(/^\*本文由博客系统自动导出.*?\*$/m, '')
-            .trim();
-    }
-
-    renderNavigation(prev, next) {
-        const prevEl = document.getElementById('prevArticle');
-        const nextEl = document.getElementById('nextArticle');
-        const prevTitle = document.getElementById('prevTitle');
-        const nextTitle = document.getElementById('nextTitle');
-
-        if (prev) {
-            prevEl.href = `/article?slug=${encodeURIComponent(prev.slug)}`;
-            prevTitle.textContent = prev.title;
-        } else {
-            prevEl.style.display = 'none';
-        }
-
-        if (next) {
-            nextEl.href = `/article?slug=${encodeURIComponent(next.slug)}`;
-            nextTitle.textContent = next.title;
-        } else {
-            nextEl.style.display = 'none';
-        }
-    }
-
-    formatContent(content) {
-        // 先把代码块摘出来，避免其中的空行被误当作分段
-        const codeBlocks = [];
-        const source = String(content || '').replace(/```(\w*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
-            const cls = lang ? ` class="language-${escapeHtml(lang)}"` : '';
-            codeBlocks.push(`<pre><code${cls}>${escapeHtml(code.replace(/\r?\n$/, ''))}</code></pre>`);
-            return `@@CODE${codeBlocks.length - 1}@@`;
-        });
-
-        return source
-            .split(/\n{2,}/)
-            .map(block => {
-                const para = block.trim();
-                if (!para) return '';
-
-                const placeholder = para.match(/^@@CODE(\d+)@@$/);
-                if (placeholder) return codeBlocks[Number(placeholder[1])];
-
-                const diagram = para.match(/^!\[([^\]]*)\]\(diagram:([a-zA-Z0-9_-]+)\)$/);
-                if (diagram) return this.renderDiagram(diagram[1], diagram[2]);
-
-                if (para.startsWith('### ')) return `<h3>${this.inline(para.slice(4))}</h3>`;
-                if (para.startsWith('## ')) return `<h2>${this.inline(para.slice(3))}</h2>`;
-                if (para.startsWith('# ')) return `<h1>${this.inline(para.slice(2))}</h1>`;
-
-                if (para.startsWith('> ')) {
-                    const quoted = para.split('\n').map(l => l.replace(/^>\s?/, '')).join('\n');
-                    return `<blockquote>${this.inline(quoted)}</blockquote>`;
-                }
-                if (/^[-*] /.test(para)) {
-                    const items = para.split('\n').map(l => `<li>${this.inline(l.replace(/^[-*]\s+/, ''))}</li>`).join('');
-                    return `<ul>${items}</ul>`;
-                }
-                if (/^\d+\. /.test(para)) {
-                    const items = para.split('\n').map(l => `<li>${this.inline(l.replace(/^\d+\.\s+/, ''))}</li>`).join('');
-                    return `<ol>${items}</ol>`;
-                }
-                if (this.isTable(para)) return this.table(para);
-
-                return `<p>${this.inline(para)}</p>`;
-            })
-            .join('');
-    }
-
-    renderDiagram(alt, name) {
-        return `<figure class="diagram-embed"><iframe src="/diagrams/${name}.html" title="${escapeHtml(alt || '结构示意图')}" loading="lazy"></iframe></figure>`;
-    }
-
-    isTable(block) {
-        const lines = block.split('\n');
-        return lines.length >= 2
-            && lines[0].trim().startsWith('|')
-            && lines[1].trim().includes('-')
-            && /^[\s|:-]+$/.test(lines[1].trim());
-    }
-
-    // 表格列数以表头为准，多余单元格丢弃、缺失补空，避免列错位撑宽
-    table(block) {
-        const splitRow = (row) => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
-        const lines = block.split('\n');
-        const head = splitRow(lines[0]);
-        const rows = lines.slice(2).map(splitRow);
-        const headHtml = `<thead><tr>${head.map(c => `<th>${this.inline(c)}</th>`).join('')}</tr></thead>`;
-        const bodyHtml = `<tbody>${rows.map(r => `<tr>${head.map((_, i) => `<td>${this.inline(r[i] || '')}</td>`).join('')}</tr>`).join('')}</tbody>`;
-        return `<div class="table-scroll"><table>${headHtml}${bodyHtml}</table></div>`;
-    }
-
-    // 行内 Markdown：先转义 HTML，再套用行内样式
-    inline(text) {
-        return escapeHtml(text)
-            .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, '<img src="$2" alt="$1" loading="lazy">')
-            .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-            .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-            .replace(/`([^`]+)`/g, '<code>$1</code>')
-            .replace(/\n/g, '<br>');
-    }
-
-    showError(message) {
-        document.getElementById('articleTitle').textContent = '出错了';
-        document.getElementById('articleContent').innerHTML = `
-            <div style="text-align: center; padding: 4rem 0;">
-                <p style="font-size: 1.25rem; color: var(--color-text-light); margin-bottom: 2rem;">${escapeHtml(message)}</p>
-                <a href="/" style="color: var(--color-accent); text-decoration: none; font-family: var(--font-mono);">
-                    ← 返回首页
-                </a>
-            </div>
-        `;
     }
 
     initCursor() {
@@ -318,9 +138,9 @@ class ArticleDetail {
 
     async loadRelatedArticles() {
         try {
-            const response = await fetch(`${API_BASE}/articles/${this.article.slug}/related`);
+            const response = await fetch(`${API_BASE}/articles/${encodeURIComponent(this.slug)}/related`);
             const data = await response.json();
-            if (data.code === 200 && data.data.length > 0) {
+            if (data.code === 200 && Array.isArray(data.data) && data.data.length > 0) {
                 this.renderRelated(data.data);
             }
         } catch (error) {
@@ -374,8 +194,9 @@ function copyLink() {
     });
 }
 
-// 图表页会上报自身高度，父页面据此调整 iframe，避免出现内外双滚动条
+// 图表页会上报自身高度，父页面校验同源后调整 iframe，避免出现内外双滚动条
 window.addEventListener('message', (event) => {
+    if (event.origin !== window.location.origin) return;
     const data = event.data;
     if (!data || data.type !== 'diagram-height' || !Number.isFinite(data.height)) return;
     document.querySelectorAll('.diagram-embed iframe').forEach(frame => {
